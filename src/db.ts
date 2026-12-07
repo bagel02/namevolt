@@ -67,6 +67,49 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS observed_days   DOUBLE PRECISION N
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS last_changed_at TIMESTAMPTZ;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS priority        DOUBLE PRECISION NOT NULL DEFAULT 0.03;
 
+-- Added in v0.3: snapshots. These only ever hold totals, never anything about one person.
+-- Trends (shirts, activity, the city-lights map) are built from these, and they can't be
+-- recreated later, so the crawler writes one row per hour / per day from now on.
+CREATE TABLE IF NOT EXISTS hourly_stats (
+  hour           TIMESTAMPTZ PRIMARY KEY,
+  total_accounts INTEGER NOT NULL,
+  max_id         INTEGER,
+  online_now     INTEGER NOT NULL,
+  active_1h      INTEGER NOT NULL,
+  active_1d      INTEGER NOT NULL,
+  new_accounts   INTEGER NOT NULL,          -- accounts created in the previous hour
+  backfill_done  BOOLEAN NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+  day              DATE PRIMARY KEY,
+  taken_at         TIMESTAMPTZ NOT NULL,
+  total_accounts   INTEGER NOT NULL,
+  max_id           INTEGER,
+  active_1d        INTEGER NOT NULL,
+  active_7d        INTEGER NOT NULL,
+  active_30d       INTEGER NOT NULL,
+  signups_prev_day INTEGER NOT NULL,
+  deleted_total    INTEGER NOT NULL,
+  renamed_accounts INTEGER NOT NULL,
+  renames_prev_day INTEGER NOT NULL,
+  staff            INTEGER NOT NULL,
+  moderators       INTEGER NOT NULL,
+  boosters         INTEGER NOT NULL,
+  creators         INTEGER NOT NULL,
+  developers       INTEGER NOT NULL,
+  short_names      INTEGER NOT NULL,          -- names of 3 characters or fewer
+  backfill_done    BOOLEAN NOT NULL           -- false = totals were still growing from the backfill
+);
+
+CREATE TABLE IF NOT EXISTS daily_shirts (
+  day           DATE NOT NULL,
+  shirt_id      INTEGER NOT NULL,
+  wearers       INTEGER NOT NULL,
+  active_wearers INTEGER NOT NULL,            -- wearers active in the last 7 days
+  PRIMARY KEY (day, shirt_id)
+);
+
 -- Small key/value store for crawler progress (highest ID, backfill position, ...).
 CREATE TABLE IF NOT EXISTS crawl_state (
   key   TEXT PRIMARY KEY,
@@ -89,9 +132,16 @@ function lockIsHeld(): boolean {
   }
 }
 
-export async function openDb(opts: { holdLock?: boolean } = {}): Promise<Db> {
+export const SCHEMA_SQL = SCHEMA;
+
+/**
+ * Open the database. By default: Postgres if DATABASE_URL is set, otherwise the local one in ./data.
+ * `url` forces a specific Postgres server; `local: true` forces the local database.
+ */
+export async function openDb(opts: { holdLock?: boolean; url?: string; local?: boolean } = {}): Promise<Db> {
   let db: Db;
-  if (!config.databaseUrl) {
+  const url = opts.local ? "" : (opts.url ?? config.databaseUrl);
+  if (!url) {
     mkdirSync("./data", { recursive: true });
     if (lockIsHeld()) {
       throw new Error(
@@ -104,9 +154,11 @@ export async function openDb(opts: { holdLock?: boolean } = {}): Promise<Db> {
       process.on("exit", () => { try { rmSync(LOCK); } catch {} });
     }
   }
-  if (config.databaseUrl) {
+  if (url) {
     const pg = await import("pg");
-    const pool = new pg.default.Pool({ connectionString: config.databaseUrl });
+    const pool = new pg.default.Pool({ connectionString: url, max: 4 });
+    // A dropped connection shouldn't crash silently; the next query will reconnect.
+    pool.on("error", (err) => console.warn(`[db] connection problem: ${err.message}`));
     db = {
       query: (sql, params) => pool.query(sql, params as any[]) as any,
       exec: async (sql) => { await pool.query(sql); },

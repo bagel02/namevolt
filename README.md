@@ -28,6 +28,7 @@ npm run stats              overview: account count, signups per day, short names
 npm run lookup bagel       who has "bagel" now, and everyone who's ever had it
 npm run lookup 119245      one account and all its names
 npm run renames            every account that has changed its name
+npm run migrate            copy the local database to a Postgres server (see Move to Railway)
 ```
 
 ## What it does
@@ -64,6 +65,33 @@ Tables:
 - `name_history`: every name each account has had. `source = 'crawl'` rows have real dates. `source = 'vortex'` rows come from Vortex's `previous_usernames` list and have no dates.
 - `missing_ids`: IDs that returned 404
 - `crawl_state`: crawler progress
+
+## Snapshots
+
+The crawler saves totals once an hour (`hourly_stats`) and once a day (`daily_stats`, `daily_shirts`): accounts, active players, signups, renames, badges and how many people wear each shirt. Trends and charts are built from these. They only exist from the day they start being recorded, so keep the crawler running.
+
+## Move to Railway
+
+Do these steps in order. The crawler must not start on Railway until your data has been copied, or it would start a fresh crawl.
+
+1. **Create the database.** On railway.com: New Project, then Database, then PostgreSQL. Don't add the GitHub repo yet.
+2. **Get its public address.** Open the Postgres service, go to Variables, and copy `DATABASE_PUBLIC_URL`.
+3. **Copy your data.** Stop the local crawler (Ctrl+C). Add this line to your `.env`, using the copied address:
+   ```
+   TARGET_DATABASE_URL=postgresql://...
+   ```
+   Then run `npm run migrate`. It should end with "Done. … accounts on the server, matching local."
+4. **Add the crawler.** In the same Railway project: New, then GitHub Repo, then `namevolt`. In that service's Variables, add:
+   - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}` (the private address, which is faster and has no egress fees)
+   - `CONTACT` = your Discord or email (optional)
+
+   `railway.json` already sets the start command (`npm run crawl`) and restarts the crawler if it crashes. It doesn't need a public domain.
+5. **Check the logs.** The service's Deployments, then View logs should show "Database ready (Postgres server)" and the backfill continuing from where your PC left off.
+6. **Retire the local copy.** Don't run `npm run crawl` on your PC anymore, because two crawlers would double the requests to Vortex. Keep the `data` folder as a backup.
+
+To use `lookup`, `stats` and `renames` against Railway from your PC, put `DATABASE_URL=<the DATABASE_PUBLIC_URL value>` in your `.env`. With Postgres these work while the crawler is running.
+
+Every `git push` redeploys automatically. The crawler stops cleanly and picks up where it left off.
 
 ## Settings (`.env`)
 

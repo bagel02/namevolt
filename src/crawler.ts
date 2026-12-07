@@ -15,10 +15,12 @@ import { openDb, getState, setState, type Db } from "./db.js";
 import { fetchUser, requestCount } from "./vortex.js";
 import { saveUser, markMissing } from "./store.js";
 import { tuneK } from "./scheduler.js";
+import { takeSnapshots } from "./snapshots.js";
 
 // Share of requests for each job while the backfill is still running. After it finishes, refresh gets everything.
 const SHARES_DURING_BACKFILL = { refresh: 0.5, backfill: 0.5 };
 const RETUNE_EVERY_MS = 10 * 60_000;
+const SNAPSHOT_CHECK_EVERY_MS = 5 * 60_000;
 const used = { refresh: 0, backfill: 0 };
 
 const EDGE_PEEK = 5; // quick check: how many IDs above the edge to peek at each minute
@@ -144,11 +146,13 @@ async function main() {
     log(`First run. Starting from account #${config.seedId}.`);
   }
 
-  process.on("SIGINT", () => {
+  const stop = () => {
     if (stopping) process.exit(1);
     stopping = true;
     log("Stopping after the current request... (press Ctrl+C again to force)");
-  });
+  };
+  process.on("SIGINT", stop); // Ctrl+C
+  process.on("SIGTERM", stop); // Railway sends this when redeploying
 
   log("Checking for accounts created since the last run...");
   await edgeWalk(db, config.missLimit, false);
@@ -160,6 +164,7 @@ async function main() {
   let backfillDone = (await getState(db, "backfill_done")) === "true";
   await retune(db, backfillDone);
   let nextRetune = Date.now() + RETUNE_EVERY_MS;
+  let nextSnapshot = 0;
 
   while (!stopping) {
     const now = Date.now();
@@ -169,6 +174,10 @@ async function main() {
     } else if (now >= nextEdgePeek) {
       await edgePeek(db);
       nextEdgePeek = now + config.edgeCheckSeconds * 1000;
+    } else if (now >= nextSnapshot) {
+      const written = await takeSnapshots(db);
+      if (written.length) log(`Snapshot saved: ${written.join(", ")}`);
+      nextSnapshot = now + SNAPSHOT_CHECK_EVERY_MS;
     } else if (now >= nextRetune) {
       await retune(db, backfillDone);
       nextRetune = now + RETUNE_EVERY_MS;
