@@ -1,0 +1,28 @@
+{
+  "name": "namevolt",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "NameVolt: username tracker for Vortex (playvortex.io)",
+  "scripts": {
+    "crawl": "tsx src/crawler.ts",
+    "lookup": "tsx src/lookup.ts",
+    "stats": "tsx src/stats.ts",
+    "renames": "tsx src/renames.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "dotenv": "^17.0.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.15.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
