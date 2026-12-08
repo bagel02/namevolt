@@ -1,30 +1,10 @@
 // Talks to Vortex's API politely: one request at a time, a fixed gap between requests,
 // and automatic slow-down if Vortex says we're going too fast (HTTP 429) or has problems (5xx).
 // Node's fetch never sends browser cookies, so every request is logged out.
+import type { VortexUser, FetchResult } from "@namevolt/core";
 import { config } from "./config.js";
 
-export interface VortexUser {
-  id: number;
-  username: string;
-  previous_usernames: string[];
-  bio: string;
-  friend_count: number;
-  follower_count: number;
-  following_count: number;
-  visits: number;
-  online_status: string;
-  created_at: string;
-  is_deleted: boolean;
-  is_staff: boolean;
-  is_moderator: boolean;
-  is_booster: boolean;
-  is_content_creator: boolean;
-  is_developer: boolean;
-  shirt_id: number | null;
-  last_seen: string | null;
-}
-
-export type FetchResult = { kind: "found"; user: VortexUser } | { kind: "missing" };
+export type { VortexUser, FetchResult };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 

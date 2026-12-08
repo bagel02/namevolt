@@ -1,7 +1,9 @@
 // Saving what the crawler sees, and deciding when to look at each account again.
-import type { Db } from "./db.js";
+import type { Db, SaveResult } from "@namevolt/core";
 import type { VortexUser } from "./vortex.js";
 import { activityFactor, changeRate, importance, intervalMs, priority } from "./scheduler.js";
+
+export type { SaveResult };
 
 const DAY = 86_400_000;
 
@@ -19,10 +21,10 @@ interface Existing {
 const badgeKey = (u: VortexUser) =>
   [u.is_staff, u.is_moderator, u.is_booster, u.is_content_creator, u.is_developer].map((b) => (b ? 1 : 0)).join("");
 
-export interface SaveResult {
-  isNew: boolean;
-  renamedFrom: string | null;
-  becameDeleted: boolean;
+// Maps a 5-char badge key (e.g. "10001") back to the named badge fields that are set.
+const BADGE_NAMES = ["staff", "moderator", "booster", "content_creator", "developer"] as const;
+function parseBadgeKey(key: string): string[] {
+  return BADGE_NAMES.filter((_, i) => key[i] === "1");
 }
 
 export async function saveUser(db: Db, user: VortexUser, now = new Date()): Promise<SaveResult> {
@@ -109,7 +111,35 @@ export async function saveUser(db: Db, user: VortexUser, now = new Date()): Prom
     }
   }
 
-  return { isNew: !existing, renamedFrom, becameDeleted: !!existing && !existing.is_deleted && !!user.is_deleted };
+  const becameDeleted = !!existing && !existing.is_deleted && !!user.is_deleted;
+
+  // --- events ---
+  const evts: Array<[string, Record<string, unknown>]> = [];
+  if (!existing) {
+    evts.push(["new_account", { username: user.username }]);
+  } else {
+    if (renamedFrom !== null) evts.push(["renamed", { from: renamedFrom, to: user.username }]);
+    if (becameDeleted) evts.push(["deleted", { username: user.username }]);
+    if ((existing.shirt_id ?? null) !== (user.shirt_id ?? null)) {
+      evts.push(["shirt_changed", { from: existing.shirt_id ?? null, to: user.shirt_id ?? null }]);
+    }
+    if (existing.badges !== badgeKey(user)) {
+      const before = parseBadgeKey(existing.badges);
+      const after = parseBadgeKey(badgeKey(user));
+      evts.push(["badge_changed", {
+        added: after.filter((b) => !before.includes(b)),
+        removed: before.filter((b) => !after.includes(b)),
+      }]);
+    }
+  }
+  for (const [type, payload] of evts) {
+    await db.query(
+      `INSERT INTO events (account_id, event_type, occurred_at, payload) VALUES ($1, $2, $3, $4)`,
+      [user.id, type, now, JSON.stringify(payload)],
+    );
+  }
+
+  return { isNew: !existing, renamedFrom, becameDeleted };
 }
 
 async function insertCurrentName(db: Db, user: VortexUser, now: Date) {

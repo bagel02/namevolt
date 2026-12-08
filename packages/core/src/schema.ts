@@ -1,16 +1,7 @@
-// One small wrapper so the same code works with:
-//  - PGlite: a real Postgres that runs inside Node, saved to ./data (no install needed, good for your PC)
-//  - pg: a normal Postgres server (what you'll use on Railway), picked when DATABASE_URL is set
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { config } from "./config.js";
+// The complete database schema. Applied by openDb() on every connection (all statements are
+// idempotent), so deploying a new version automatically migrates existing databases.
 
-export interface Db {
-  query<T = any>(sql: string, params?: unknown[]): Promise<{ rows: T[] }>;
-  exec(sql: string): Promise<void>;
-  close(): Promise<void>;
-}
-
-const SCHEMA = `
+export const SCHEMA_SQL = `
 -- One row per Vortex account: its latest known state.
 CREATE TABLE IF NOT EXISTS accounts (
   id                 INTEGER PRIMARY KEY,
@@ -115,77 +106,31 @@ CREATE TABLE IF NOT EXISTS crawl_state (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- Added in v0.4: website refresh requests and event log.
+
+-- Website inserts (account_id) ON CONFLICT DO NOTHING to request a fresh Vortex fetch.
+-- The crawler serves these before regular refresh/backfill (priority lane), inside the
+-- existing rate limit. After serving, the row is deleted.
+CREATE TABLE IF NOT EXISTS refresh_queue (
+  id          SERIAL PRIMARY KEY,
+  account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  inserted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT refresh_queue_one_per_account UNIQUE (account_id)
+);
+CREATE INDEX IF NOT EXISTS refresh_queue_inserted ON refresh_queue (inserted_at);
+
+-- Append-only log of notable account events detected by the crawler.
+-- event_type: 'new_account' | 'renamed' | 'deleted' | 'shirt_changed' | 'badge_changed'
+-- No FK on account_id so events survive any future soft-delete logic.
+CREATE TABLE IF NOT EXISTS events (
+  id          BIGSERIAL PRIMARY KEY,
+  account_id  INTEGER NOT NULL,
+  event_type  TEXT NOT NULL,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  payload     JSONB NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS events_account_time ON events (account_id, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS events_type_time    ON events (event_type, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS events_occurred     ON events (occurred_at DESC);
 `;
-
-// The local database can only be opened by one program at a time. The crawler holds a lock file
-// so that "lookup" and "stats" refuse to open it at the same moment (which could damage it).
-const LOCK = "./data/crawler.lock";
-
-function lockIsHeld(): boolean {
-  if (!existsSync(LOCK)) return false;
-  const pid = Number(readFileSync(LOCK, "utf8"));
-  try {
-    process.kill(pid, 0); // throws if that process isn't running any more
-    return pid !== process.pid;
-  } catch {
-    return false;
-  }
-}
-
-export const SCHEMA_SQL = SCHEMA;
-
-/**
- * Open the database. By default: Postgres if DATABASE_URL is set, otherwise the local one in ./data.
- * `url` forces a specific Postgres server; `local: true` forces the local database.
- */
-export async function openDb(opts: { holdLock?: boolean; url?: string; local?: boolean } = {}): Promise<Db> {
-  let db: Db;
-  const url = opts.local ? "" : (opts.url ?? config.databaseUrl);
-  if (!url) {
-    mkdirSync("./data", { recursive: true });
-    if (lockIsHeld()) {
-      throw new Error(
-        "The crawler is running and has the local database open. Stop it first (Ctrl+C in its window), " +
-          "or set DATABASE_URL to use a Postgres server, which allows many programs at once.",
-      );
-    }
-    if (opts.holdLock) {
-      writeFileSync(LOCK, String(process.pid));
-      process.on("exit", () => { try { rmSync(LOCK); } catch {} });
-    }
-  }
-  if (url) {
-    const pg = await import("pg");
-    const pool = new pg.default.Pool({ connectionString: url, max: 4 });
-    // A dropped connection shouldn't crash silently; the next query will reconnect.
-    pool.on("error", (err) => console.warn(`[db] connection problem: ${err.message}`));
-    db = {
-      query: (sql, params) => pool.query(sql, params as any[]) as any,
-      exec: async (sql) => { await pool.query(sql); },
-      close: () => pool.end(),
-    };
-  } else {
-    const { PGlite } = await import("@electric-sql/pglite");
-    const lite = new PGlite("./data/pglite");
-    db = {
-      query: (sql, params) => lite.query(sql, params) as any,
-      exec: async (sql) => { await lite.exec(sql); },
-      close: () => lite.close(),
-    };
-  }
-  await db.exec(SCHEMA);
-  return db;
-}
-
-export async function getState(db: Db, key: string): Promise<string | null> {
-  const { rows } = await db.query<{ value: string }>("SELECT value FROM crawl_state WHERE key = $1", [key]);
-  return rows[0]?.value ?? null;
-}
-
-export async function setState(db: Db, key: string, value: string | number | boolean): Promise<void> {
-  await db.query(
-    `INSERT INTO crawl_state (key, value) VALUES ($1, $2)
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
-    [key, String(value)],
-  );
-}

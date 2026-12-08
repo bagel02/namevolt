@@ -15,6 +15,7 @@ if (!target) {
 }
 
 // table -> primary key columns (used for paging and for "update if it's already there")
+// Order matters: accounts must come before refresh_queue (FK dependency).
 const TABLES: Record<string, string[]> = {
   accounts: ["id"],
   name_history: ["id"],
@@ -23,6 +24,8 @@ const TABLES: Record<string, string[]> = {
   hourly_stats: ["hour"],
   daily_stats: ["day"],
   daily_shirts: ["day", "shirt_id"],
+  events: ["id"],
+  refresh_queue: ["id"],
 };
 const BATCH = 2000;
 
@@ -65,9 +68,15 @@ try {
     }
     console.log(`\r  ${table}: ${copied} rows`);
   }
-  // name_history.id is a counter; move it past the copied rows so new ones don't collide.
+  // Move serial counters past the copied rows so new inserts don't collide.
   await dst.query(
     "SELECT setval(pg_get_serial_sequence('name_history', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM name_history), 1))",
+  );
+  await dst.query(
+    "SELECT setval(pg_get_serial_sequence('events', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM events), 1))",
+  );
+  await dst.query(
+    "SELECT setval(pg_get_serial_sequence('refresh_queue', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM refresh_queue), 1))",
   );
 
   const check = async (db: Db) => (await db.query<{ n: number }>("SELECT COUNT(*)::int AS n FROM accounts")).rows[0].n;

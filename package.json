@@ -4,13 +4,17 @@
   "private": true,
   "type": "module",
   "description": "NameVolt: username tracker for Vortex (playvortex.io)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
-    "start": "tsx src/crawler.ts",
-    "crawl": "tsx src/crawler.ts",
-    "lookup": "tsx src/lookup.ts",
-    "stats": "tsx src/stats.ts",
-    "renames": "tsx src/renames.ts",
-    "migrate": "tsx src/migrate.ts",
+    "start": "tsx apps/crawler/src/crawler.ts",
+    "crawl": "tsx apps/crawler/src/crawler.ts",
+    "lookup": "tsx apps/crawler/src/lookup.ts",
+    "stats": "tsx apps/crawler/src/stats.ts",
+    "renames": "tsx apps/crawler/src/renames.ts",
+    "migrate": "tsx apps/crawler/src/migrate.ts",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

@@ -6,8 +6,9 @@
 //                  which learns how often each account actually changes.
 //   3. Backfill:   walk downward from the starting ID to collect every older account, once.
 //
-// Edge watch always goes first. Refresh and backfill share the remaining requests by fixed shares
-// (weighted fair queuing), so neither can starve the other.
+// Edge watch always goes first. Website refresh requests (refresh_queue) are served next.
+// Refresh and backfill share the remaining requests by fixed shares (weighted fair queuing),
+// so neither can starve the other.
 //
 // Progress is saved in the database, so you can stop it (Ctrl+C) and start it again any time.
 import { config } from "./config.js";
@@ -134,6 +135,23 @@ async function backfillOne(db: Db): Promise<boolean> {
   return true;
 }
 
+/**
+ * Atomically dequeue and serve the oldest pending website refresh request.
+ * Returns true if a request was served (and one rate-limit slot was consumed).
+ * FOR UPDATE SKIP LOCKED prevents double-serving if ever two processes share a DB.
+ */
+async function serveRefreshQueue(db: Db): Promise<boolean> {
+  const { rows } = await db.query<{ account_id: number }>(
+    `DELETE FROM refresh_queue
+     WHERE id = (SELECT id FROM refresh_queue ORDER BY inserted_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+     RETURNING account_id`,
+  );
+  if (!rows.length) return false;
+  log(`QUEUE   #${rows[0].account_id}`);
+  await check(db, rows[0].account_id); // fetchUser() enforces the rate limit as normal
+  return true;
+}
+
 async function main() {
   const db = await openDb({ holdLock: true });
   log(`Database ready (${config.databaseUrl ? "Postgres server" : "local, ./data"}). Target: ${config.baseUrl}`);
@@ -181,6 +199,8 @@ async function main() {
     } else if (now >= nextRetune) {
       await retune(db, backfillDone);
       nextRetune = now + RETUNE_EVERY_MS;
+    } else if (await serveRefreshQueue(db)) {
+      // served a website refresh request; fetchUser() already enforced the rate limit
     } else {
       const due = await dueId(db);
       // Pick the job that's furthest below its fair share.

@@ -10,7 +10,7 @@
 //     is re-tuned every few minutes so the refresh work fills its share of the budget and no more.
 //     Intervals use a square-root rule, a common compromise: fast-changing accounts get checked
 //     more often, but can't starve everything else.
-import type { Db } from "./db.js";
+import type { Db } from "@namevolt/core";
 import type { VortexUser } from "./vortex.js";
 
 const HOUR = 3_600_000;

@@ -1,6 +1,6 @@
 // Hourly and daily snapshots of totals. Called by the crawler every few minutes; each snapshot is
 // written at most once per hour / per day (UTC), so calling it often is cheap and safe.
-import { type Db, getState } from "./db.js";
+import { type Db, getState } from "@namevolt/core";
 
 export async function takeSnapshots(db: Db): Promise<string[]> {
   const written: string[] = [];
