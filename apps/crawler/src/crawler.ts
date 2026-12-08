@@ -178,6 +178,7 @@ async function main() {
 
   let nextEdgePeek = Date.now() + config.edgeCheckSeconds * 1000;
   let nextFullWalk = Date.now() + FULL_EDGE_WALK_EVERY_MS;
+  let nextQueueSlot = 0; // allows queue service immediately on the first tick
   let nextReport = Date.now() + 60_000;
   let backfillDone = (await getState(db, "backfill_done")) === "true";
   await retune(db, backfillDone);
@@ -199,8 +200,9 @@ async function main() {
     } else if (now >= nextRetune) {
       await retune(db, backfillDone);
       nextRetune = now + RETUNE_EVERY_MS;
-    } else if (await serveRefreshQueue(db)) {
-      // served a website refresh request; fetchUser() already enforced the rate limit
+    } else if (Date.now() >= nextQueueSlot && await serveRefreshQueue(db)) {
+      // served a website refresh request; cap queue at ~0.5 req/s so it can't starve refresh/backfill
+      nextQueueSlot = Date.now() + 2000;
     } else {
       const due = await dueId(db);
       // Pick the job that's furthest below its fair share.
@@ -235,8 +237,9 @@ async function main() {
     }
   }
 
-  await db.close();
+  await db.close(); // also releases the Postgres advisory lock (if held)
   log("Stopped cleanly.");
+  process.exit(0); // needed: without this the event loop may keep running (pg pool timers, etc.)
 }
 
 main().catch((err) => {

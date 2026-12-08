@@ -15,7 +15,10 @@ export { getState, setState } from "@namevolt/core";
 const LOCK_NS = 1314278484;
 const LOCK_ID = 1;
 
-async function acquireAdvisoryLock(url: string): Promise<void> {
+// Returns the lock client so the caller can end it (and release the lock) explicitly.
+// Using process.on("exit") is not reliable: a live pg.Client TCP connection keeps the
+// event loop alive, so "exit" never fires — the process just hangs after main() returns.
+async function acquireAdvisoryLock(url: string): Promise<{ end(): Promise<void> }> {
   const pg = await import("pg");
   const lockClient = new pg.default.Client({ connectionString: url });
   await lockClient.connect();
@@ -28,7 +31,7 @@ async function acquireAdvisoryLock(url: string): Promise<void> {
     );
     if (rows[0].ok) {
       console.log("[lock] Advisory lock acquired.");
-      break;
+      return lockClient;
     }
     if (Date.now() >= deadline) {
       await lockClient.end().catch(() => {});
@@ -40,17 +43,15 @@ async function acquireAdvisoryLock(url: string): Promise<void> {
     console.warn("[lock] Lock held by another instance, retrying in 2s...");
     await new Promise<void>((r) => setTimeout(r, 2_000));
   }
-  // Keep the connection open for the process lifetime; closing it releases the lock.
-  process.on("exit", () => { lockClient.end().catch(() => {}); });
 }
 
 // The local database can only be opened by one program at a time. The crawler holds a lock file
 // so that "lookup" and "stats" refuse to open it at the same moment (which could damage it).
-const LOCK = "./data/crawler.lock";
+// PGLITE_PATH overrides the default paths — used in tests to avoid touching production data.
 
-function lockIsHeld(): boolean {
-  if (!existsSync(LOCK)) return false;
-  const pid = Number(readFileSync(LOCK, "utf8"));
+function lockIsHeld(lockFile: string): boolean {
+  if (!existsSync(lockFile)) return false;
+  const pid = Number(readFileSync(lockFile, "utf8"));
   try {
     process.kill(pid, 0); // throws if that process isn't running any more
     return pid !== process.pid;
@@ -65,21 +66,25 @@ function lockIsHeld(): boolean {
  */
 export async function openDb(opts: { holdLock?: boolean; url?: string; local?: boolean } = {}): Promise<Db> {
   const url = opts.local ? "" : (opts.url ?? config.databaseUrl);
+  const pglitePath = process.env.PGLITE_PATH ?? "./data/pglite";
+  const lockFile = process.env.PGLITE_PATH ? `${process.env.PGLITE_PATH}.lock` : "./data/crawler.lock";
+
+  let lockClient: { end(): Promise<void> } | null = null;
 
   if (!url) {
     mkdirSync("./data", { recursive: true });
-    if (lockIsHeld()) {
+    if (lockIsHeld(lockFile)) {
       throw new Error(
         "The crawler is running and has the local database open. Stop it first (Ctrl+C in its window), " +
           "or set DATABASE_URL to use a Postgres server, which allows many programs at once.",
       );
     }
     if (opts.holdLock) {
-      writeFileSync(LOCK, String(process.pid));
-      process.on("exit", () => { try { rmSync(LOCK); } catch {} });
+      writeFileSync(lockFile, String(process.pid));
+      process.on("exit", () => { try { rmSync(lockFile); } catch {} });
     }
   } else if (opts.holdLock) {
-    await acquireAdvisoryLock(url);
+    lockClient = await acquireAdvisoryLock(url);
   }
 
   let db: Db;
@@ -91,11 +96,19 @@ export async function openDb(opts: { holdLock?: boolean; url?: string; local?: b
     db = {
       query: (sql, params) => pool.query(sql, params as any[]) as any,
       exec: async (sql) => { await pool.query(sql); },
-      close: () => pool.end(),
+      close: async () => {
+        // End the lock client first so the new instance can acquire the lock
+        // as soon as possible — before we finish draining the pool.
+        if (lockClient) {
+          await lockClient.end().catch(() => {});
+          lockClient = null;
+        }
+        await pool.end();
+      },
     };
   } else {
     const { PGlite } = await import("@electric-sql/pglite");
-    const lite = new PGlite("./data/pglite");
+    const lite = new PGlite(pglitePath);
     db = {
       query: (sql, params) => lite.query(sql, params) as any,
       exec: async (sql) => { await lite.exec(sql); },

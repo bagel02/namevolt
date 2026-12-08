@@ -115,9 +115,15 @@ export async function saveUser(db: Db, user: VortexUser, now = new Date()): Prom
 
   // --- events ---
   const evts: Array<[string, Record<string, unknown>]> = [];
-  if (!existing) {
+  // Only emit new_account for genuine signups: backfill discovers accounts that are
+  // weeks or months old — those have old created_at and are not new signups.
+  const isRecentSignup =
+    !existing &&
+    user.created_at != null &&
+    now.getTime() - new Date(user.created_at).getTime() < 24 * 60 * 60 * 1000;
+  if (isRecentSignup) {
     evts.push(["new_account", { username: user.username }]);
-  } else {
+  } else if (existing) {
     if (renamedFrom !== null) evts.push(["renamed", { from: renamedFrom, to: user.username }]);
     if (becameDeleted) evts.push(["deleted", { username: user.username }]);
     if ((existing.shirt_id ?? null) !== (user.shirt_id ?? null)) {
